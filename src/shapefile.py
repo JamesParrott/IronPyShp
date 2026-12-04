@@ -3040,9 +3040,6 @@ def _check_file_length(
     warnings.warn(msg, category=PossiblyCorruptFileHeader)
 
 
-IndexedDeletionFlag = tuple[int, bytes]
-
-
 def _is_del_flag_marked(del_flag: bytes) -> bool:
     return del_flag == b"*"
 
@@ -3163,7 +3160,8 @@ class DbfReader(_HasExitStack):
         self._fullRecStruct = recStruct
         self._fullRecLookup = recLookup
 
-    def _check_deletion_flag(self, del_flag: bytes, i: int) -> None:
+    def _add_deletion_flag_to_cache(self, del_flag: bytes, i: int) -> None:
+        self._deletion_flags_cache[i] = del_flag
         if _is_del_flag_marked(del_flag) or not _is_rec_not_active(del_flag):
             return None
         msg = (
@@ -3178,16 +3176,17 @@ class DbfReader(_HasExitStack):
     def record_deletion_flag(self, i: int) -> bytes:
         if i not in self._deletion_flags_cache:
             self.seek_to_rec(i)
-            self._deletion_flags_cache[i] = self.file.read(1)
+            del_flag = self.file.read(1)
+            self._add_deletion_flag_to_cache(del_flag, i)
         return self._deletion_flags_cache[i]
 
     @functools.cache  # Only read through record headers at most once.
-    def _deletion_flags_gen(self) -> Iterator[IndexedDeletionFlag]:
+    def _deletion_flags_gen(self) -> bytes:
         for i in range(self.numRecords):
             deletion_flag = self.record_deletion_flag(i)
             if not self._is_deleted(deletion_flag):
                 self._undeleted_records_indices.append(i)
-            yield i, deletion_flag
+            yield deletion_flag
 
     _is_deleted: Callable[[bytes], bool] = staticmethod(_is_del_flag_marked)
 
@@ -3309,20 +3308,11 @@ class DbfReader(_HasExitStack):
             self.file.read(recStruct.size)
         )
 
-        if _is_del_flag_marked(deletion_flag):
-            # "The byte's value is a space (0x20), if the record is active,
-            # or an asterisk (0x2A), if the record is deleted. "
-            # https://en.wikipedia.org/wiki/.dbf#Database_records
-            if not include_deleted:
-                return None
-        elif _is_rec_not_active(deletion_flag) and not include_deleted:
-            msg = (
-                f"On record: {oid}, deletion flag not marked for deletion (not b'*') "
-                f"but also not an ascii space( not b' ').  Got: {deletion_flag!r}"
-            )
-            if self.strict:
-                raise dbfFileException(msg)
-            warnings.warn(msg, category=CorruptDbfRecord)
+        if i not in self._deletion_flags_cache:
+            self._add_deletion_flag_to_cache(deletion_flag, i)
+
+        if _is_del_flag_marked(deletion_flag) and not include_deleted:
+            return None
 
         # check that values match fields
         if len(fieldTuples) != len(recordContents):
@@ -3408,7 +3398,6 @@ class DbfReader(_HasExitStack):
         """Returns a specific dbf record based on the supplied index i.
         To only read some of the fields, specify the 'fields' arg as a
         list of one or more fieldnames.
-
 
         Returns None if record's deletion flag is marked (unless
         ignore_deletion_flag=True).
@@ -3538,6 +3527,9 @@ class DbfReader(_HasExitStack):
         self.seek_to_rec(index=start)
         fieldTuples, recLookup, recStruct = self._record_fields(fields)
         for i in range(start, stop):
+            # This will read the wrong data if self.file.seek(elsewhere) 
+            # is called before the returned iterator is consumed,
+            # e.g. if self.record is called in the middle of iteration.
             r = self._record(
                 oid=i,
                 fieldTuples=fieldTuples,
@@ -3786,7 +3778,7 @@ class ShpReader(_HasExitStack):
         bbox: BBox | None = None,
         record_number: int | None = None,
     ) -> Shape | None:
-        """Finds the shape af a given offset of a given content length
+        """Finds the shape at a given offset, of a given content length
         (or otherwise at the given index via the previous shapes' headers).
         Returns the shape, of None if it is outside the specified bbox.
         If a corresponding .shx file is available, it
@@ -3863,7 +3855,7 @@ class ShpReader(_HasExitStack):
     def shapes(
         self,
         shape_lengths_B: list[int] | None = None,
-        bbox: list[float] | tuple[float, float, float, float] | BBox | None = None,
+        bbox: BBox | None = None,
     ) -> Shapes:
         """Returns all shapes in file.
         To only read shapes within a given spatial region, specify the 'bbox'
@@ -4250,9 +4242,11 @@ class Reader(_HasExitStack):
     def data_fields(self) -> list[Field]:
         return self.dbf_reader.data_fields
 
+    @functools.wraps(DbfReader.records)
     def record(self, i: int = 0, fields: list[str] | None = None) -> _Record | None:
         return self.dbf_reader.record(i, fields)
 
+    @functools.wraps(DbfReader.records)
     def records(
         self,
         fields: list[str] | None = None,
@@ -4269,6 +4263,7 @@ class Reader(_HasExitStack):
             include_deleted=include_deleted,
         )
 
+    @functools.wraps(DbfReader.iterRecords)
     def iterRecords(
         self,
         fields: list[str] | None = None,
@@ -4543,6 +4538,7 @@ class Reader(_HasExitStack):
         record file.
         If the 'bbox' arg is given (list or tuple of xmin,ymin,xmax,ymax),
         returns None if the shape is not within that region.
+        If available, uses the offset and shape length from the .shx file.
         """
         N = len(self)
         if N == 0:
@@ -4559,6 +4555,7 @@ class Reader(_HasExitStack):
 
     def shapes(self, bbox: BBox | None = None) -> Shapes:
         """Returns all shapes in a shapefile.
+        If available, uses the offsets and shape lengths from the .shx file.
         To only read shapes within a given spatial region, specify the 'bbox'
         arg as a list or tuple of xmin,ymin,xmax,ymax.
         """
@@ -4572,6 +4569,7 @@ class Reader(_HasExitStack):
     ) -> Iterator[Shape | None]:
         """Returns a generator of shapes in a shapefile. Useful
         for handling large shapefiles.
+        If available, uses the offsets and shape lengths from the .shx file.
         To only read shapes within a given spatial region, specify the 'bbox'
         arg as a list or tuple of xmin,ymin,xmax,ymax.  To return None for
         shapes outside bbox instead of skipping them, use outside_bbox_as_None=True.
@@ -5481,6 +5479,8 @@ class Writer(_HasExitStack):
             self.balance()
         self.dbf_writer.record(*recordList, **recordDict)
 
+    record.__doc__ = DbfWriter.__doc__
+
     def __len__(self) -> int:
         """Returns the current number of features written to the shapefile.
         If shapes and records are unbalanced, the length is considered the highest
@@ -5560,17 +5560,17 @@ class Writer(_HasExitStack):
     def shpNum(self) -> int:
         return self.shp_writer.shpNum
 
-    @functools.wraps(_ShpWriterInfo.bbox)
+    @functools.wraps(ShpWriter.bbox)
     def bbox(self) -> BBox | None:
-        return self.shp_writer._bbox
+        return self.shp_writer.bbox
 
-    @functools.wraps(_ShpWriterInfo.zbox)
+    @functools.wraps(ShpWriter.zbox)
     def zbox(self) -> ZBox | None:
-        return self.shp_writer._zbox
+        return self.shp_writer.zbox
 
-    @functools.wraps(_ShpWriterInfo.mbox)
+    @functools.wraps(ShpWriter.mbox)
     def mbox(self) -> MBox | None:
-        return self.shp_writer._mbox
+        return self.shp_writer.mbox
 
     @functools.wraps(DbfWriter.field)
     def field(
