@@ -3076,7 +3076,7 @@ class DbfReader(_HasExitStack):
         # Use a dict[int, bytes] instead of list[bytes] so
         # cache entries can be added in any order.
         self._deletion_flags_cache: dict[int, bytes] = {}
-        self._undeleted_records_indices: list[int] = []
+        self.undeleted_records_indices: list[int] = []
 
         self._dbfHeader()
 
@@ -3185,27 +3185,24 @@ class DbfReader(_HasExitStack):
         for i in range(self.numRecords):
             deletion_flag = self.record_deletion_flag(i)
             if not self._is_deleted(deletion_flag):
-                self._undeleted_records_indices.append(i)
+                self.undeleted_records_indices.append(i)
             yield deletion_flag
 
     _is_deleted: Callable[[bytes], bool] = staticmethod(_is_del_flag_marked)
 
-    def _nth_undeleted_rec_index(self, n: int) -> int | None:
-        while n < 0 or n >= len(self._undeleted_records_indices):
+    def nth_undeleted_rec_index(self, n: int) -> int | None:
+        while n < 0 or n >= len(self.undeleted_records_indices):
             try:
                 next(self._deletion_flags_gen())
             except StopIteration:
                 break
-        if n >= len(self._undeleted_records_indices):
+        if n >= len(self.undeleted_records_indices):
             return None
-        return self._undeleted_records_indices[n]
+        return self.undeleted_records_indices[n]
 
-    @functools.cache
-    def find_deletion_flagged_records(self) -> None:
-        current_pos = self.file.tell()
+    def cache_all_deletion_flags(self) -> None:
         self._nth_undeleted_rec_index(-1)
-        self.file.seek(current_pos)
-
+        
     @property
     def fields(self) -> list[Field]:
         """To preserve legacy behaviour, prepend data fields with the DeletionFlag."""
@@ -3413,7 +3410,7 @@ class DbfReader(_HasExitStack):
             include_deleted=ignore_deletion_flag,
         )
 
-    def _undeleted_record(
+    def undeleted_record(
         self,
         n: int,
     ) -> _Record | None:
@@ -3421,7 +3418,7 @@ class DbfReader(_HasExitStack):
         determined by self._is_deleted) or None if there are
         fewer than n+1 undeleted records.
         """
-        i = self._nth_undeleted_rec_index(n)
+        i = self.nth_undeleted_rec_index(n)
         if i is None:
             # n too big; fewer than n+1 undeleted records.
             return None
@@ -3432,7 +3429,7 @@ class DbfReader(_HasExitStack):
                 f"{n}th 'undeleted' record at index {i} has deletion flag: {del_flag!r}, "
                 f"current predicate: {self._is_deleted}. "
                 f"Cached deletion flag: "
-                f"Has the list: self._undeleted_records_indices been mutated? "
+                f"Has the list: self.undeleted_records_indices been mutated? "
             )
             if del_flag != b"*":
                 msg += "Was self._is_deleted changed? "
@@ -3590,7 +3587,6 @@ class ShxReader(_HasExitStack):
         """Reads the shape offset positions from a .shx file"""
         # Jump to the first record.
         self.file.seek(100)
-        # Each index record consists of two nums.  We only want the first one
         self._shxRecords_16bw = array.array("i", self.file.read(2 * self.numShapes * 4))
         if sys.byteorder != "big":
             self._shxRecords_16bw.byteswap()
@@ -4487,15 +4483,11 @@ class Reader(_HasExitStack):
             self._cpg = self._try_get_open_constituent_file(file, ".cpg")
             self._get_dbf_reader()
 
-    def __len__(self) -> int:
-        """Returns the number of shapes/records in the shapefile."""
-        if self._dbf:
-            # Preferably use dbf record count
-            return len(self.dbf_reader)
-
+    def _try_read_num_shapes(self):
         if self._shp:
             # Otherwise use shape count
             if self._shx:
+                # Sets self.numShapes
                 return self.shx_reader.numShapes
 
             # Index file not available, iterate all shapes to get total count
@@ -4504,11 +4496,18 @@ class Reader(_HasExitStack):
                 # shp_reader offsets (and set these too)
                 self.numShapes = len(self._offsets)
 
+
+    def __len__(self) -> int:
+        """Returns the number of shapes/records in the shapefile."""
+        if self._dbf:
+            # Preferably use dbf record count
+            return len(self.dbf_reader)
+        self._try_read_num_shapes()
         return self.numShapes
 
     def __iter__(self) -> Iterator[ShapeRecord]:
         """Iterates through the shapes/records in the shapefile."""
-        yield from self.iterShapeRecords()
+        return self.iterShapeRecords()
 
     @property
     def __geo_interface__(self) -> GeoJSONFeatureCollectionWithBBox:
@@ -4633,6 +4632,9 @@ class Reader(_HasExitStack):
         fields: list[str] | None = None,
         bbox: BBox | None = None,
         include_deleted_recs: bool = False,
+        *,
+        skip_shapes_whose_record_is_deleted: bool = False,
+        force_skip_record_checks: bool = False,
     ) -> Iterator[ShapeRecord]:
         """Returns a generator of combination geometry/attribute records for
         all records in a shapefile.
@@ -4643,6 +4645,83 @@ class Reader(_HasExitStack):
         Dbf records with their deletion flag marked as returned as None unless
         include_deleted_recs=True.
         """
+        if self._shp is None:
+            logger.info("No .shp file loaded.  Returning. ")
+            return
+
+        if self._shx is None and not force_skip_record_checks:
+            logger.info("No .shx file, so reading .shp file shape-records' headers...")
+            self._try_read_num_shapes()
+
+        if include_deleted_recs:
+            num_recs = self.dbf_reader.numRecords
+        elif not force_skip_record_checks:
+            logger.info(f"Got {include_deleted_recs=} so scanning .dbf file records' deletion flags...")
+            self.dbf_reader.cache_all_deletion_flags()
+            num_recs = len(self.dbf_reader.undeleted_records_indices)
+        else:
+            num_recs = None
+
+        if num_recs is not None:
+            num_rec_less_shapes = self.numShapes - num_recs
+            num_extras = self.dbf_reader.numRecords - num_recs
+            if num_rec_less_shapes ==0:
+                logger.info(f"Shapefile is balanced :) ")
+                msg = f"Found: {self.numShapes} shapes, {self.dbf_reader.numRecords} total recs"
+                if include_deleted_recs and num_extras > 0:
+                    msg += f", of which: {num_extras} have their deletion flag marked"
+                msg += f". Got: {include_deleted_recs=}"
+                logger.debug(msg)
+            if num_rec_less_shapes > 0
+                msg = f"Fewer .dbf records: {num_recs} than shapes: {self.numShapes}. "
+                if include_deleted_recs:
+                    msg += (
+                        "The ShapeFile is unbalanced "
+                        '("The table must contain one record per shape feature"  -p25). '
+                        f"Iterating shapeRecords will omit the last {num_rec_less_shapes} records"
+                    )
+                elif self.dbf_reader.numRecords < self.numShapes:
+                    msg += "The shapefile cannot be balanced"
+                    if self.dbf_reader.numRecords > num_recs:
+                        msg += (
+                            ", even if include_deleted_recs=True "
+                            f"as only {num_extras} "
+                            "extra deleted records would be included. "
+                        )
+                elif self.dbf_reader.numRecords==self.numShapes:
+                    msg += (
+                        ". Setting include_deleted_recs=True will balance the Shapefile. "
+                        f"The dbf file contains an extra: {num_extras} deleted records. "
+                    )
+                else:
+                    msg += (
+                        ". Setting include_deleted_recs=True will add a record for each shape, but"
+                        "will still not balance the Shapefile as the dbf file contains "
+                        f"more extra: {num_extras} deleted records, "
+                        f"than the number of shapes currently without a record: {num_rec_less_shapes}. "
+                    )
+                if self.strict:
+                    raise ShapefileException(msg)
+                warnings.warn(msg)
+            else: # num_rec_less_shapes < 0
+                num_shapeless_recs = -num_rec_less_shapes
+                num_extras = self.dbf_reader.numRecords - num_recs
+                msg = f"Fewer shapes: {self.numShapes} than .dbf records: {num_recs}. "
+                if not include_deleted_recs:
+                    msg += (
+                        "The ShapeFile is unbalanced "
+                        f"Iterating shapeRecords will omit the last {num_rec_less_shapes} records "
+                        "and setting include_deleted_recs=True may omit even more records. "
+                    )
+                else:
+                    # All may not be lost, but we don't yet know for sure as the dbf file
+                    # deletion flags may not have been counted.
+                    msg += (
+                        "Set include_deleted_recs=True and force_skip_record_checks=False "
+                        "to count the records with their deletion flag set (in the .dbf file), "
+                        "to see if omitting these deleted records will balance the Shapefile. "
+                    )
+
         if bbox is None:
             # iterate through all shapes and records
             for shape, record in zip(
@@ -4655,26 +4734,28 @@ class Reader(_HasExitStack):
             ):
                 if record is not None or include_deleted_recs:
                     yield ShapeRecord(shape=shape, record=record)
-        else:
-            # Only yield ShapeRecords whose shape.bbox overlaps with bbox.
 
-            fieldTuples, recLookup, recStruct = self.dbf_reader._record_fields(fields)
-            last_oid: None | int = None
-            for shape in self.iterShapes(bbox=bbox, outside_bbox_as_None=True):
-                if shape:
-                    if shape.oid - 1 != last_oid:
-                        self.dbf_reader.seek_to_rec(index=shape.oid)
+            return
 
-                    record = self.dbf_reader._record(
-                        fieldTuples=fieldTuples,
-                        recLookup=recLookup,
-                        recStruct=recStruct,
-                        oid=shape.oid,
-                        include_deleted=include_deleted_recs,
-                    )
-                    last_oid = shape.oid
+        # Only yield ShapeRecords whose shape.bbox overlaps with bbox.
 
-                    yield ShapeRecord(shape=shape, record=record)
+        fieldTuples, recLookup, recStruct = self.dbf_reader._record_fields(fields)
+        last_oid: None | int = None
+        for shape in self.iterShapes(bbox=bbox, outside_bbox_as_None=True):
+            if shape:
+                if shape.oid - 1 != last_oid:
+                    self.dbf_reader.seek_to_rec(index=shape.oid)
+
+                record = self.dbf_reader._record(
+                    fieldTuples=fieldTuples,
+                    recLookup=recLookup,
+                    recStruct=recStruct,
+                    oid=shape.oid,
+                    include_deleted=include_deleted_recs,
+                )
+                last_oid = shape.oid
+
+                yield ShapeRecord(shape=shape, record=record)
 
 
 def _is_file_obj_open(f: WriteSeekableBinStream | str | None) -> bool:
