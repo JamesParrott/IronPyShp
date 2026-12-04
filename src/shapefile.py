@@ -120,7 +120,6 @@ PARTTYPE_LOOKUP = {
 
 ## Custom type variables
 
-T = TypeVar("T")
 Point2D = tuple[float, float]
 Point3D = tuple[float, float, float]
 PointMT = tuple[float, float, float | None]
@@ -3411,7 +3410,8 @@ class DbfReader(_HasExitStack):
         list of one or more fieldnames.
 
 
-        Returns None if record's deletion flag is marked.
+        Returns None if record's deletion flag is marked (unless
+        ignore_deletion_flag=True).
         """
         i = ensure_within_bounds(i, self.numRecords)
         self.seek_to_rec(index=i)
@@ -3462,6 +3462,7 @@ class DbfReader(_HasExitStack):
         start: int = 0,
         stop: int | None = None,
         deleted_as_None: bool = False,
+        include_deleted: bool = False,
     ) -> list[_Record | None]:
         """Returns a list of records in a dbf file.
         To only read some of the fields, specify the 'fields' arg as a
@@ -3475,9 +3476,20 @@ class DbfReader(_HasExitStack):
 
         Excludes 'deleted' records (those whose deletion flag is marked).
         Set deleted_as_None=True to insert None for these, to preserve
-        the indexing, as for DbfReader.record
+        the indexing, as for DbfReader.record, or set include_deleted=True
+        to read them just like any other record (the del flag value is
+        visible on .deletion_flag).
+        If include_deleted=True, deleted_as_None has no effect.
         """
-        return list(self.iterRecords(fields, start, stop, deleted_as_None))
+        return list(
+            self.iterRecords(
+                fields=fields,
+                start=start,
+                stop=stop,
+                deleted_as_None=deleted_as_None,
+                include_deleted=include_deleted,
+            )
+        )
 
     def iterRecords(
         self,
@@ -3485,6 +3497,7 @@ class DbfReader(_HasExitStack):
         start: int = 0,
         stop: int | None = None,
         deleted_as_None: bool = False,
+        include_deleted: bool = False,
     ) -> Iterator[_Record | None]:
         """Returns a generator of records in a dbf file.
         Useful for large shapefiles or dbf files.
@@ -3499,7 +3512,10 @@ class DbfReader(_HasExitStack):
 
         Excludes 'deleted' records (those whose deletion flag is marked).
         Set deleted_as_None=True to insert None for these, to preserve
-        the indexing, as for DbfReader.record
+        the indexing, as for DbfReader.record, or set include_deleted=True
+        to read them just like any other record (the del flag value is
+        visible on .deletion_flag).
+        If include_deleted=True, deleted_as_None has no effect.
         """
         if not isinstance(self.numRecords, int):
             raise ShapefileException(
@@ -3523,7 +3539,11 @@ class DbfReader(_HasExitStack):
         fieldTuples, recLookup, recStruct = self._record_fields(fields)
         for i in range(start, stop):
             r = self._record(
-                oid=i, fieldTuples=fieldTuples, recLookup=recLookup, recStruct=recStruct
+                oid=i,
+                fieldTuples=fieldTuples,
+                recLookup=recLookup,
+                recStruct=recStruct,
+                include_deleted=include_deleted,
             )
             if r is not None or deleted_as_None:
                 yield r
@@ -4239,8 +4259,15 @@ class Reader(_HasExitStack):
         start: int = 0,
         stop: int | None = None,
         deleted_as_None: bool = False,
+        include_deleted: bool = False,
     ) -> list[_Record | None]:
-        return self.dbf_reader.records(fields, start, stop, deleted_as_None)
+        return self.dbf_reader.records(
+            fields=fields,
+            start=start,
+            stop=stop,
+            deleted_as_None=deleted_as_None,
+            include_deleted=include_deleted,
+        )
 
     def iterRecords(
         self,
@@ -4248,8 +4275,15 @@ class Reader(_HasExitStack):
         start: int = 0,
         stop: int | None = None,
         deleted_as_None: bool = False,
+        include_deleted: bool = False,
     ) -> Iterator[_Record | None]:
-        return self.dbf_reader.iterRecords(fields, start, stop, deleted_as_None)
+        return self.dbf_reader.iterRecords(
+            fields=fields,
+            start=start,
+            stop=stop,
+            deleted_as_None=deleted_as_None,
+            include_deleted=include_deleted,
+        )
 
     def _try_get_open_constituent_file(
         self,
@@ -4579,6 +4613,7 @@ class Reader(_HasExitStack):
         self,
         fields: list[str] | None = None,
         bbox: BBox | None = None,
+        include_deleted_recs: bool = False,
     ) -> ShapeRecords:
         """Returns a list of combination geometry/attribute records for
         all records in a shapefile.
@@ -4586,13 +4621,20 @@ class Reader(_HasExitStack):
         list of one or more fieldnames.
         To only read entries within a given spatial region, specify the 'bbox'
         arg as a list or tuple of xmin,ymin,xmax,ymax.
+        Dbf records with their deletion flag marked as returned as None unless
+        include_deleted_recs=True.
         """
-        return ShapeRecords(self.iterShapeRecords(fields=fields, bbox=bbox))
+        return ShapeRecords(
+            self.iterShapeRecords(
+                fields=fields, bbox=bbox, include_deleted_recs=include_deleted_recs
+            )
+        )
 
     def iterShapeRecords(
         self,
         fields: list[str] | None = None,
         bbox: BBox | None = None,
+        include_deleted_recs: bool = False,
     ) -> Iterator[ShapeRecord]:
         """Returns a generator of combination geometry/attribute records for
         all records in a shapefile.
@@ -4600,13 +4642,21 @@ class Reader(_HasExitStack):
         list of one or more fieldnames.
         To only read entries within a given spatial region, specify the 'bbox'
         arg as a list or tuple of xmin,ymin,xmax,ymax.
+        Dbf records with their deletion flag marked as returned as None unless
+        include_deleted_recs=True.
         """
         if bbox is None:
             # iterate through all shapes and records
             for shape, record in zip(
-                self.iterShapes(), self.dbf_reader.iterRecords(fields=fields)
+                self.iterShapes(),
+                self.dbf_reader.iterRecords(
+                    fields=fields,
+                    deleted_as_None=True,
+                    include_deleted=include_deleted_recs,
+                ),
             ):
-                yield ShapeRecord(shape=shape, record=record)
+                if record is not None or include_deleted_recs:
+                    yield ShapeRecord(shape=shape, record=record)
         else:
             # Only yield ShapeRecords whose shape.bbox overlaps with bbox.
 
@@ -4622,6 +4672,7 @@ class Reader(_HasExitStack):
                         recLookup=recLookup,
                         recStruct=recStruct,
                         oid=shape.oid,
+                        include_deleted=include_deleted_recs,
                     )
                     last_oid = shape.oid
 
