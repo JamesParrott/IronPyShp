@@ -3181,7 +3181,7 @@ class DbfReader(_HasExitStack):
         return self._deletion_flags_cache[i]
 
     @functools.cache  # Only read through record headers at most once.
-    def _deletion_flags_gen(self) -> bytes:
+    def _deletion_flags_gen(self) -> Iterator[bytes]:
         for i in range(self.numRecords):
             deletion_flag = self.record_deletion_flag(i)
             if not self._is_deleted(deletion_flag):
@@ -3201,8 +3201,8 @@ class DbfReader(_HasExitStack):
         return self.undeleted_records_indices[n]
 
     def cache_all_deletion_flags(self) -> None:
-        self._nth_undeleted_rec_index(-1)
-        
+        self.nth_undeleted_rec_index(-1)
+
     @property
     def fields(self) -> list[Field]:
         """To preserve legacy behaviour, prepend data fields with the DeletionFlag."""
@@ -3305,8 +3305,8 @@ class DbfReader(_HasExitStack):
             self.file.read(recStruct.size)
         )
 
-        if i not in self._deletion_flags_cache:
-            self._add_deletion_flag_to_cache(deletion_flag, i)
+        if oid is not None and oid not in self._deletion_flags_cache:
+            self._add_deletion_flag_to_cache(deletion_flag, oid)
 
         if _is_del_flag_marked(deletion_flag) and not include_deleted:
             return None
@@ -3524,7 +3524,7 @@ class DbfReader(_HasExitStack):
         self.seek_to_rec(index=start)
         fieldTuples, recLookup, recStruct = self._record_fields(fields)
         for i in range(start, stop):
-            # This will read the wrong data if self.file.seek(elsewhere) 
+            # This will read the wrong data if self.file.seek(elsewhere)
             # is called before the returned iterator is consumed,
             # e.g. if self.record is called in the middle of iteration.
             r = self._record(
@@ -3562,8 +3562,7 @@ class ShxReader(_HasExitStack):
         self.numShapes: int
         self._shape_lengths_B: list[int]
         self._offsets: list[int]
-        self._continuous_undeleted_runs: list[list[tuple[int, int, int]]]
-        self._lazy_deletion_gaps: list[tuple[int, int, int]]
+        self._lazy_deletion_gaps: dict[int, tuple[int, int]]
         self._shxHeader()
         self._shxRecords_16bw: array.array[int] | None = None
         self._suppress_shape_record_overlap_exception = (
@@ -3593,14 +3592,11 @@ class ShxReader(_HasExitStack):
 
         self._shape_lengths_B = []
         self._offsets = []
-        self._continuous_undeleted_runs = []
-        self._lazy_deletion_gaps = []
+        self._lazy_deletion_gaps = {}
         next_available_offset_B = 100  # Initialise to header
-        undeleted_run_without_gaps: list[tuple[int, int, int]] = []
+        # Convert from 16b Words to Bytes (8b).
         it_B = (2 * x for x in self._shxRecords_16bw)
         for i, (offset_B, shape_length_B) in enumerate(zip(it_B, it_B)):
-            data = (i, next_available_offset_B, offset_B)
-            # Convert from 16b Words to Bytes (8b).
             if offset_B < next_available_offset_B:
                 msg = (
                     f"Shx record index {i}'s offset: {offset_B} starts too early "
@@ -3611,7 +3607,7 @@ class ShxReader(_HasExitStack):
                 warnings.warn(msg, category=CorruptShxRecord)
 
             elif offset_B > next_available_offset_B:
-                self._lazy_deletion_gaps.append(data)
+                self._lazy_deletion_gaps[i] = (next_available_offset_B, offset_B)
                 if not self._suppress_lazy_deletion_warning:
                     warnings.warn(
                         (
@@ -3621,15 +3617,10 @@ class ShxReader(_HasExitStack):
                         ),
                         category=LazyDeletion,
                     )
-                self._continuous_undeleted_runs.append(undeleted_run_without_gaps)
-                undeleted_run_without_gaps = []
 
             next_available_offset_B = offset_B + shape_length_B + 8
             self._offsets.append(offset_B)
             self._shape_lengths_B.append(shape_length_B)
-            undeleted_run_without_gaps.append(data)
-
-        self._continuous_undeleted_runs.append(undeleted_run_without_gaps)
 
     # Only read .shx file body lazily
     @functools.cached_property
@@ -4483,7 +4474,12 @@ class Reader(_HasExitStack):
             self._cpg = self._try_get_open_constituent_file(file, ".cpg")
             self._get_dbf_reader()
 
-    def _try_read_num_shapes(self):
+    def __len__(self) -> int:
+        """Returns the number of shapes/records in the shapefile."""
+        if self._dbf:
+            # Preferably use dbf record count
+            return len(self.dbf_reader)
+
         if self._shp:
             # Otherwise use shape count
             if self._shx:
@@ -4496,13 +4492,6 @@ class Reader(_HasExitStack):
                 # shp_reader offsets (and set these too)
                 self.numShapes = len(self._offsets)
 
-
-    def __len__(self) -> int:
-        """Returns the number of shapes/records in the shapefile."""
-        if self._dbf:
-            # Preferably use dbf record count
-            return len(self.dbf_reader)
-        self._try_read_num_shapes()
         return self.numShapes
 
     def __iter__(self) -> Iterator[ShapeRecord]:
@@ -4627,6 +4616,14 @@ class Reader(_HasExitStack):
             )
         )
 
+    def _check_balanced(
+        self,
+        ith_shape_to_ith_undeleted_rec: bool = True,
+        apply_del_flags_to_shapes: bool = False,
+        force_skip_record_checks: bool = False,
+    ) -> None:
+        pass
+
     def iterShapeRecords(
         self,
         fields: list[str] | None = None,
@@ -4651,12 +4648,14 @@ class Reader(_HasExitStack):
 
         if self._shx is None and not force_skip_record_checks:
             logger.info("No .shx file, so reading .shp file shape-records' headers...")
-            self._try_read_num_shapes()
+            len(self._offsets)  # Make this lazy, or only if self.strict?
 
         if include_deleted_recs:
             num_recs = self.dbf_reader.numRecords
-        elif not force_skip_record_checks:
-            logger.info(f"Got {include_deleted_recs=} so scanning .dbf file records' deletion flags...")
+        elif not force_skip_record_checks:  # Make this lazy, or only if self.strict?
+            logger.info(
+                f"Got {include_deleted_recs=} so scanning .dbf file records' deletion flags..."
+            )
             self.dbf_reader.cache_all_deletion_flags()
             num_recs = len(self.dbf_reader.undeleted_records_indices)
         else:
@@ -4665,14 +4664,14 @@ class Reader(_HasExitStack):
         if num_recs is not None:
             num_rec_less_shapes = self.numShapes - num_recs
             num_extras = self.dbf_reader.numRecords - num_recs
-            if num_rec_less_shapes ==0:
-                logger.info(f"Shapefile is balanced :) ")
+            if num_rec_less_shapes == 0:
+                logger.info("Shapefile is balanced :) ")
                 msg = f"Found: {self.numShapes} shapes, {self.dbf_reader.numRecords} total recs"
                 if include_deleted_recs and num_extras > 0:
                     msg += f", of which: {num_extras} have their deletion flag marked"
                 msg += f". Got: {include_deleted_recs=}"
                 logger.debug(msg)
-            if num_rec_less_shapes > 0
+            elif num_rec_less_shapes > 0:
                 msg = f"Fewer .dbf records: {num_recs} than shapes: {self.numShapes}. "
                 if include_deleted_recs:
                     msg += (
@@ -4688,7 +4687,7 @@ class Reader(_HasExitStack):
                             f"as only {num_extras} "
                             "extra deleted records would be included. "
                         )
-                elif self.dbf_reader.numRecords==self.numShapes:
+                elif self.dbf_reader.numRecords == self.numShapes:
                     msg += (
                         ". Setting include_deleted_recs=True will balance the Shapefile. "
                         f"The dbf file contains an extra: {num_extras} deleted records. "
@@ -4703,14 +4702,14 @@ class Reader(_HasExitStack):
                 if self.strict:
                     raise ShapefileException(msg)
                 warnings.warn(msg)
-            else: # num_rec_less_shapes < 0
+            else:  # num_rec_less_shapes < 0
                 num_shapeless_recs = -num_rec_less_shapes
                 num_extras = self.dbf_reader.numRecords - num_recs
                 msg = f"Fewer shapes: {self.numShapes} than .dbf records: {num_recs}. "
                 if not include_deleted_recs:
                     msg += (
                         "The ShapeFile is unbalanced "
-                        f"Iterating shapeRecords will omit the last {num_rec_less_shapes} records "
+                        f"Iterating shapeRecords will omit the last {num_shapeless_recs} records "
                         "and setting include_deleted_recs=True may omit even more records. "
                     )
                 else:
