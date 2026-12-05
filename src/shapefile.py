@@ -3203,6 +3203,11 @@ class DbfReader(_HasExitStack):
     def cache_all_deletion_flags(self) -> None:
         self.nth_undeleted_rec_index(-1)
 
+    @functools.cache
+    def get_num_deleted_records(self) -> int:
+        self.cache_all_deletion_flags()
+        return self.numRecords - len(self.undeleted_records_indices)
+
     @property
     def fields(self) -> list[Field]:
         """To preserve legacy behaviour, prepend data fields with the DeletionFlag."""
@@ -4599,7 +4604,6 @@ class Reader(_HasExitStack):
         self,
         fields: list[str] | None = None,
         bbox: BBox | None = None,
-        include_deleted_recs: bool = False,
     ) -> ShapeRecords:
         """Returns a list of combination geometry/attribute records for
         all records in a shapefile.
@@ -4612,7 +4616,8 @@ class Reader(_HasExitStack):
         """
         return ShapeRecords(
             self.iterShapeRecords(
-                fields=fields, bbox=bbox, include_deleted_recs=include_deleted_recs
+                fields=fields,
+                bbox=bbox,
             )
         )
 
@@ -4620,7 +4625,7 @@ class Reader(_HasExitStack):
         self,
         include_deleted_recs: bool = False,
         *,
-        skip_shapes_whose_record_is_deleted: bool = False,
+        skip_ith_shape_if_ith_rec_deleted: bool = False,
         force_skip_record_checks: bool = False,
     ) -> None:
         if self._shp is None:
@@ -4706,10 +4711,9 @@ class Reader(_HasExitStack):
         self,
         fields: list[str] | None = None,
         bbox: BBox | None = None,
-        include_deleted_recs: bool = False,
         *,
-        skip_shapes_whose_record_is_deleted: bool = False,
-        force_skip_record_checks: bool = False,
+        skip_deleted_recs: bool | None = None,
+        skip_ith_shape_if_ith_rec_deleted: bool = False,
     ) -> Iterator[ShapeRecord]:
         """Returns a generator of combination geometry/attribute records for
         all records in a shapefile.
@@ -4719,19 +4723,83 @@ class Reader(_HasExitStack):
         arg as a list or tuple of xmin,ymin,xmax,ymax.
         Dbf records with their deletion flag marked as returned as None unless
         include_deleted_recs=True.
+        skip_ith_shape_if_ith_rec_deleted=True overrides skip_deleted_recs=False.
         """
 
+        if self._shp is None or self._dbf is None:
+            logger.info(f".shp or .dbf file missing ({self._shp=}, {self._dbf=})")
+            return
+
+        if self._shx is not None:
+            num_shapes = len(self.shx_reader.offsets)
+            num_recs = len(self.dbf_reader)  # inc deleted
+            if num_shapes == num_recs:
+                msg = (
+                    "As long as deleted records are included, "
+                    "the ShapeFile is guaranteed to be balanced "
+                    f"(num shapes: {num_shapes}, num records: {num_recs}). "
+                )
+                if skip_deleted_recs:  # and num_deleted != 0
+                    msg += (
+                        "Try again with skip_deleted_recs=False "
+                        "or after reading the dbf records deletion flags, "
+                        "and ensuring none are deleted. "
+                    )
+                    if self.strict:
+                        raise ShapefileException(msg)
+                    warnings.warn(msg)
+                elif skip_deleted_recs is None:
+                    msg += (
+                        "Skipping deleted records will unbalance the shapefile "
+                        "(unless their corresponding shapes are also skipped)"
+                        "so skip_deleted_recs will be set to False. "
+                    )
+                    skip_deleted_recs = False
+                    warnings.warn(msg)
+                else:
+                    logger.info(msg)
+            elif num_shapes > num_recs:
+                msg = (
+                    "The ShapeFile is unbalanced, and cannot be balanced. "
+                    f"There are more shapes: {num_shapes} than records: {num_recs} "
+                    '(breaching the spec: "The table must contain one record per shape feature"  -p25). '
+                    f"Iterating iterShapeRecords will omit the last {num_shapes - num_recs} shapes. "
+                )
+                if self.strict:
+                    raise ShapefileException(msg)
+                warnings.warn(msg)
+            else:
+                num_extra_recs = num_recs - num_shapes  # inc deleted recs
+                msg = (
+                    f"There are more records: {num_recs} than shapes: {num_shapes}. "
+                    "This is not explicity prohibited by the spec "
+                    '("The table must contain one record per shape feature"  -p25). '
+                    "but conventionally, shapefiles have an equal number of shapes and records. "
+                    f"Iterating iterShapeRecords will omit the last {num_extra_recs} records. "
+                )
+                if not skip_deleted_recs:
+                    msg += (
+                        "It might be possible to balance the number of shapes and records if: "
+                        f"i) there are exactly {num_extra_recs} deleted records in the .dbf and "
+                        "ii) skip_deleted_recs=True is set, to skip them "
+                        "Call self.dbf_reader.get_num_deleted_records() to count them. "
+                        "However, determining which shape corresponds to which record "
+                        "relies on the number of earlier deleted records in the file. "
+                    )
         if bbox is None:
             # iterate through all shapes and records
             for shape, record in zip(
                 self.iterShapes(),
                 self.dbf_reader.iterRecords(
                     fields=fields,
-                    deleted_as_None=True,
-                    include_deleted=include_deleted_recs,
+                    deleted_as_None=not bool(skip_deleted_recs),
+                    include_deleted=not skip_ith_shape_if_ith_rec_deleted,
                 ),
             ):
-                if record is not None or include_deleted_recs:
+                # if (skip_deleted_recs and self._shx is not None):
+                #     # Check we're not imbalanced from
+                #     # running count of deleted recs has
+                if record is not None or not skip_ith_shape_if_ith_rec_deleted:
                     yield ShapeRecord(shape=shape, record=record)
 
             return
@@ -4750,7 +4818,7 @@ class Reader(_HasExitStack):
                     recLookup=recLookup,
                     recStruct=recStruct,
                     oid=shape.oid,
-                    include_deleted=include_deleted_recs,
+                    include_deleted=not skip_ith_shape_if_ith_rec_deleted,
                 )
                 last_oid = shape.oid
 
