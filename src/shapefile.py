@@ -4618,30 +4618,11 @@ class Reader(_HasExitStack):
 
     def _check_balanced(
         self,
-        ith_shape_to_ith_undeleted_rec: bool = True,
-        apply_del_flags_to_shapes: bool = False,
-        force_skip_record_checks: bool = False,
-    ) -> None:
-        pass
-
-    def iterShapeRecords(
-        self,
-        fields: list[str] | None = None,
-        bbox: BBox | None = None,
         include_deleted_recs: bool = False,
         *,
         skip_shapes_whose_record_is_deleted: bool = False,
         force_skip_record_checks: bool = False,
-    ) -> Iterator[ShapeRecord]:
-        """Returns a generator of combination geometry/attribute records for
-        all records in a shapefile.
-        To only read some of the fields, specify the 'fields' arg as a
-        list of one or more fieldnames.
-        To only read entries within a given spatial region, specify the 'bbox'
-        arg as a list or tuple of xmin,ymin,xmax,ymax.
-        Dbf records with their deletion flag marked as returned as None unless
-        include_deleted_recs=True.
-        """
+    ) -> None:
         if self._shp is None:
             logger.info("No .shp file loaded.  Returning. ")
             return
@@ -4720,6 +4701,25 @@ class Reader(_HasExitStack):
                         "to count the records with their deletion flag set (in the .dbf file), "
                         "to see if omitting these deleted records will balance the Shapefile. "
                     )
+
+    def iterShapeRecords(
+        self,
+        fields: list[str] | None = None,
+        bbox: BBox | None = None,
+        include_deleted_recs: bool = False,
+        *,
+        skip_shapes_whose_record_is_deleted: bool = False,
+        force_skip_record_checks: bool = False,
+    ) -> Iterator[ShapeRecord]:
+        """Returns a generator of combination geometry/attribute records for
+        all records in a shapefile.
+        To only read some of the fields, specify the 'fields' arg as a
+        list of one or more fieldnames.
+        To only read entries within a given spatial region, specify the 'bbox'
+        arg as a list or tuple of xmin,ymin,xmax,ymax.
+        Dbf records with their deletion flag marked as returned as None unless
+        include_deleted_recs=True.
+        """
 
         if bbox is None:
             # iterate through all shapes and records
