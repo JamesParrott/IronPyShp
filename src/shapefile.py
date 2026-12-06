@@ -4724,6 +4724,31 @@ class Reader(_HasExitStack):
         Dbf records with their deletion flag marked as returned as None unless
         include_deleted_recs=True.
         skip_ith_shape_if_ith_rec_deleted=True overrides skip_deleted_recs=False.
+
+        skip_deleted_recs / ith_shape_to_ith_rec = None
+         - If no .shx:
+             - don't know if unbalanced, don't know if there is lazy deletion,
+               don't know if there are deleted records
+             - therefore default to ith shape to ith rec
+         - If too many shapes - imbalanced.  Explicitly breaks spec. If .shp
+           but no .shx, lazy deletion could restore balance.  (Skipping deleted
+           records makes the imbalance worse).
+         - If too many recs, neither treating the del_flag as data, nor applying the i'th
+           record's del_flag to the i'th shape, will avoiding dangling records.
+         - Therefore, if either balanced, or too many shapes, default to ith_to_ith.
+           If too many shapes, raise if ._shx present, (num_shapes known).
+           If no .shx, warn / raise if strict.
+
+
+        The only external program a brief search found, that can delete
+        shapefile records is GDAL. GDAL only marks .dbf del flags, and interprets
+        these as also applying to the shape geometry (until the deleted records
+        are removed from the .dbf, .shp and .shx altogether, when repacking
+        occurs on closure).  There is therefore little need to support skipping
+        .dbf records, without also skipping .shp records.  On this basis, small breaking
+        change on how deletion flags are interpreted (to make the behaviour
+        both intuitive and consistent with an infinite bbox) is justified.
+
         """
 
         if self._shp is None or self._dbf is None:
@@ -4772,7 +4797,7 @@ class Reader(_HasExitStack):
                 num_extra_recs = num_recs - num_shapes  # inc deleted recs
                 msg = (
                     f"There are more records: {num_recs} than shapes: {num_shapes}. "
-                    "This is not explicity prohibited by the spec "
+                    "This is not explicitly prohibited by the spec "
                     '("The table must contain one record per shape feature"  -p25). '
                     "but conventionally, shapefiles have an equal number of shapes and records. "
                     f"Iterating iterShapeRecords will omit the last {num_extra_recs} records. "
