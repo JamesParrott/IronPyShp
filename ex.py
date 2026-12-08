@@ -1,14 +1,16 @@
-import tempfile
-from pathlib import Path
-
+import io
 import shapefile
 
-with tempfile.TemporaryDirectory() as d:
-    with shapefile.Writer(Path(d) / "test") as w:
-        w.field("n", "C", size=1)
-        w.poly([[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]])
-        w.record("t")
-    data = (Path(d) / "test.dbf").read_bytes()
-    print(len(data), data[-40:])
-    with shapefile.Reader(Path(d) / "test") as r:
-        print(r.records())
+stream = io.BytesIO()
+
+with shapefile.DbfWriter(stream) as w:
+    w.field("n", "C", size=1)
+    w.record("t")
+
+stream.seek(0)
+data = stream.read()
+
+print(f"{len(data)=}, {data[-40:]=}")
+
+with shapefile.DbfReader(stream) as r:
+    print(r.records())
