@@ -4746,7 +4746,7 @@ class DbfWriter(_WriterBase):
     ):
 
         super().__init__(file=dbf)
-        _reserve_bytes_for_shp_or_shx_header(self.file)
+        # _reserve_bytes_for_shp_or_shx_header(self.file)
 
         super().__init__(file=dbf)
 
