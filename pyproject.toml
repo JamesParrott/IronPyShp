@@ -85,6 +85,10 @@ markers = [
 ]
 python_files = "test_*.py *_test.py *_tests.py"
 
+[tool.coverage.run]
+source = ["shapefile"]
+parallel = true
+
 [tool.ruff]
 # Exclude a variety of commonly ignored directories.
 exclude = [
