@@ -7,7 +7,7 @@ description:
 inputs:
   extra_args:
     description: Extra command line args for Pytest and python shapefile.py
-    default: '-m "not network and not hypothesis"'
+    default: '-W error -m "not network and not hypothesis"'
     required: false
   replace_remote_urls_with_localhost:
     description: true or false.  Test loading shapefiles from a url, without overloading an external server from 30 parallel workflows.

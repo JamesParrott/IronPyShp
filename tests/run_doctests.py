@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import doctest
 import os
 import re
 import sys
 import tempfile
+import warnings
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -116,6 +118,7 @@ def _test(
     include_network: bool = False,
     include_non_network: bool = True,
     verbosity: bool = False,
+    treat_warnings_as_exceptions: bool = False,
 ) -> int:
 
     if verbosity == 0:
@@ -157,7 +160,15 @@ def _test(
     # Deleting a temp dir will error if it contains shapefiles to which
     # unclosed Readers still file objects open,
     # regardless of using clear_globs=True or calling gc.collect afterwards.
-    failure_count, __test_count = runner.run(tests)
+    ctx = (
+        warnings.catch_warnings()
+        if treat_warnings_as_exceptions
+        else contextlib.nullcontext()
+    )
+    with ctx:
+        if treat_warnings_as_exceptions:
+            warnings.simplefilter("error")
+        failure_count, __test_count = runner.run(tests)
 
     # print results
     if verbosity:
@@ -192,6 +203,11 @@ def main() -> None:
         type=str,
         default="not network",
     )
+    parser.add_argument(
+        "-W",
+        type=str,
+        default="default",
+    )
     namespace = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as td:
@@ -200,6 +216,7 @@ def main() -> None:
             readme=namespace.readme,
             include_network=namespace.m.lower().strip() == "network",
             include_non_network="not network" in namespace.m.lower(),
+            treat_warnings_as_exceptions=namespace.W.lower() == "error",
         )
     sys.exit(failure_count)
 
