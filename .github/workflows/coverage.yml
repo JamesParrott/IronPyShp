@@ -135,12 +135,12 @@ jobs:
           merge-multiple: true
 
       - name: Install coverage tools
-        run: pip install coverage
+        run: pip install covdefaults
 
       - name: Combine coverage data and report
         run: |
           coverage combine .
-          coverage report --show-missing
+          coverage report
 
       - name: Coverage comment & badge
         uses: py-cov-action/python-coverage-comment-action@v1

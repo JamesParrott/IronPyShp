@@ -44,7 +44,7 @@ lint = [
     "codespell>=2.4.3",
 ]
 test = [
-    "pytest", "hypothesis", "pytest-timeout"
+    "pytest", "hypothesis", "pytest-timeout", "coverage", "covdefaults"
 ]
 
 [tool.uv]
@@ -88,6 +88,10 @@ python_files = "test_*.py *_test.py *_tests.py"
 [tool.coverage.run]
 source = ["shapefile"]
 parallel = true
+omit = ["tests/*"]
+plugins = [
+    "covdefaults",
+]
 
 [tool.ruff]
 # Exclude a variety of commonly ignored directories.
