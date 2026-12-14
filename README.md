@@ -568,7 +568,7 @@ To create a shapefile you begin by initiating a new Writer instance, passing it
 the file path and name to save to:
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/testfile')
+	>>> w = shapefile.Writer('tests/shapefiles/test/testfile', _overwrite_existing = True)
 	>>> w.field('field1', 'C')
 
 File extensions are optional when reading or writing shapefiles. If you specify
@@ -577,7 +577,7 @@ file name that is used for all three file types. Or you can specify a name for
 one or more file types:
 
 
-	>>> w = shapefile.Writer(dbf='tests/shapefiles/test/onlydbf.dbf')
+	>>> w = shapefile.Writer(dbf='tests/shapefiles/test/onlydbf.dbf', _overwrite_existing = True)
 	>>> w.field('field1', 'C')
 
 In that case, any file types not assigned will not
@@ -596,7 +596,7 @@ write to them:
 	>>> shp = StringIO()
 	>>> shx = StringIO()
 	>>> dbf = StringIO()
-	>>> w = shapefile.Writer(shp=shp, shx=shx, dbf=dbf)
+	>>> w = shapefile.Writer(shp=shp, shx=shx, dbf=dbf, _overwrite_existing = True)
 	>>> w.field('field1', 'C')
 	>>> w.record()
 	>>> w.null()
@@ -644,7 +644,7 @@ There are three ways to set the shape type:
 To manually set the shape type for a Writer object when creating the Writer:
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/shapetype', shapeType=3)
+	>>> w = shapefile.Writer('tests/shapefiles/test/shapetype', shapeType=3, _overwrite_existing = True)
 	>>> w.field('field1', 'C')
 
 	>>> w.shapeType
@@ -670,7 +670,7 @@ Text fields are created using the 'C' type, and the third 'size' argument can be
 length of text values to save space:
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/dtype')
+	>>> w = shapefile.Writer('tests/shapefiles/test/dtype', _overwrite_existing = True)
 	>>> w.field('TEXT', 'C')
 	>>> w.field('SHORT_TEXT', 'C', size=5)
 	>>> w.field('LONG_TEXT', 'C', size=250)
@@ -688,7 +688,7 @@ Field length or decimal have no impact on this type:
 
 
 	>>> from datetime import date
-	>>> w = shapefile.Writer('tests/shapefiles/test/dtype')
+	>>> w = shapefile.Writer('tests/shapefiles/test/dtype', _overwrite_existing = True)
 	>>> w.field('DATE', 'D')
 	>>> w.null()
 	>>> w.null()
@@ -714,7 +714,7 @@ To store very large numbers you must increase the field length size to the total
 (including comma and minus).
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/dtype')
+	>>> w = shapefile.Writer('tests/shapefiles/test/dtype', _overwrite_existing = True)
 	>>> w.field('INT', 'N')
 	>>> w.field('LOWPREC', 'N', decimal=2)
 	>>> w.field('MEDPREC', 'N', decimal=10)
@@ -739,7 +739,7 @@ This field can take True or False values, or 1 (True) or 0 (False).
 None is interpreted as missing.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/dtype')
+	>>> w = shapefile.Writer('tests/shapefiles/test/dtype', _overwrite_existing = True)
 	>>> w.field('BOOLEAN', 'L')
 	>>> w.null()
 	>>> w.null()
@@ -773,7 +773,7 @@ None is interpreted as missing.
 You can also add attributes using keyword arguments where the keys are field names.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/dtype')
+	>>> w = shapefile.Writer('tests/shapefiles/test/dtype', _overwrite_existing = True)
 	>>> w.field('FIRST_FLD','C', 40)
 	>>> w.field('SECOND_FLD','C', 40)
 	>>> w.null()
@@ -794,7 +794,7 @@ A shapefile may contain some records for which geometry is not available, and ma
 Because Null shape types (shape type 0) have no geometry the "null" method is called without any arguments.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/null')
+	>>> w = shapefile.Writer('tests/shapefiles/test/null', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.null()
@@ -808,7 +808,7 @@ Point shapes are added using the "point" method. A point is specified by an x an
 y value.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/point')
+	>>> w = shapefile.Writer('tests/shapefiles/test/point', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.point(122, 37)
@@ -822,7 +822,7 @@ If your point data allows for the possibility of multiple points per feature, us
 These are specified as a list of xy point coordinates.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/multipoint')
+	>>> w = shapefile.Writer('tests/shapefiles/test/multipoint', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.multipoint([[122,37], [124,32]])
@@ -836,7 +836,7 @@ For LineString shapefiles, each shape is given as a list of one or more linear f
 Each of the linear features must have at least two points.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/line')
+	>>> w = shapefile.Writer('tests/shapefiles/test/line', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.line([
@@ -860,7 +860,7 @@ If any of the polygons have holes, then the hole polygon coordinates must be ord
 The direction of your polygons determines how shapefile readers will distinguish between polygon outlines and holes.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/polygon')
+	>>> w = shapefile.Writer('tests/shapefiles/test/polygon', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.poly([
@@ -881,7 +881,7 @@ This can be particularly useful for copying from one file to another:
 
 	>>> r = shapefile.Reader('tests/shapefiles/test/polygon')
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/copy')
+	>>> w = shapefile.Writer('tests/shapefiles/test/copy', _overwrite_existing = True)
 	>>> w.fields = r.data_fields
 
 	>>> # adding existing Shape objects
@@ -906,7 +906,7 @@ must take care to add records and shapes in the same order so that the record
 data lines up with the geometry data. For example:
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/balancing', shapeType=shapefile.POINT)
+	>>> w = shapefile.Writer('tests/shapefiles/test/balancing', shapeType=shapefile.POINT, _overwrite_existing = True)
 	>>> w.field("field1", "C")
 	>>> w.field("field2", "C")
 
@@ -1016,7 +1016,7 @@ as UTF-8. Assuming the new encoding supports the characters you are trying to wr
 should give you the same unicode string you started with.
 
 
-	>>> w = shapefile.Writer("tests/shapefiles/test/latin_as_utf8.shp", encoding="utf8")
+	>>> w = shapefile.Writer("tests/shapefiles/test/latin_as_utf8.shp", encoding="utf8", _overwrite_existing = True)
 	>>> w.fields = r.data_fields
 	>>> w.record(*r.record(0))
 	>>> w.null()
@@ -1262,7 +1262,7 @@ long as you iterate through the source files to avoid loading everything into
 memory. The following example copies the contents of a shapefile to a new file 10 times:
 
 	>>> # create writer
-	>>> w = shapefile.Writer('tests/shapefiles/test/merge')
+	>>> w = shapefile.Writer('tests/shapefiles/test/merge', _overwrite_existing = True)
 
 	>>> # copy over fields from the reader
 	>>> r = shapefile.Reader("tests/shapefiles/blockgroups")
@@ -1292,7 +1292,7 @@ If you need to edit a shapefile you would have to read the
 file one record at a time, modify or filter the contents, and write it back out. For instance, to create a copy of a shapefile that only keeps a subset of relevant fields:
 
 	>>> # create writer
-	>>> w = shapefile.Writer('tests/shapefiles/test/edit')
+	>>> w = shapefile.Writer('tests/shapefiles/test/edit', _overwrite_existing = True)
 
 	>>> # define which fields to keep
 	>>> keep_fields = ['BKG_KEY', 'MEDIANRENT']
@@ -1325,7 +1325,7 @@ third M value to each XY coordinate. Missing or unobserved M-values are specifie
 or by simply omitting the third M-coordinate.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/linem')
+	>>> w = shapefile.Writer('tests/shapefiles/test/linem', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.linem([
@@ -1359,7 +1359,7 @@ but if you omit the third Z-coordinate it will default to 0. Note that Z-type sh
 as a fourth M-coordinate. This too is optional.
 
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/linez')
+	>>> w = shapefile.Writer('tests/shapefiles/test/linez', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.linez([
@@ -1399,7 +1399,7 @@ its roof:
 
 	>>> from shapefile import TRIANGLE_STRIP, TRIANGLE_FAN
 
-	>>> w = shapefile.Writer('tests/shapefiles/test/multipatch')
+	>>> w = shapefile.Writer('tests/shapefiles/test/multipatch', _overwrite_existing = True)
 	>>> w.field('name', 'C')
 
 	>>> w.multipatch([

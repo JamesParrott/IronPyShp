@@ -2973,6 +2973,7 @@ def _ensure_file_obj(
     file: str | os.PathLike[Any] | FileObjT,
     exit_stack: ExitStack,
     ctx: _FileCtx,
+    _overwrite_existing: bool = False,
 ) -> FileObjT:
 
     if isinstance(file, (str, os.PathLike)):
@@ -2981,7 +2982,11 @@ def _ensure_file_obj(
         parent = path.parent
         if parent:
             parent.mkdir(exist_ok=True, parents=True)
-        mode = "r+b" if ctx.mode == "wb" and path.is_file() else ctx.mode
+        mode = (
+            "r+b"
+            if not _overwrite_existing and ctx.mode == "wb" and path.is_file()
+            else ctx.mode
+        )
         fp = path.open(mode)
 
         # Only push files created here to the exit stack.
@@ -3027,7 +3032,7 @@ def _ensure_readable_file_obj(
     if ctx.ext is None:
         raise ValueError("_Context object needed")
 
-    file_obj = _ensure_file_obj(file, exit_stack, ctx)
+    file_obj = _ensure_file_obj(file, exit_stack, ctx, False)
     file_obj.seek(0, 2)  # offset=0, whence = 2 => EOF
     file_size_B = file_obj.tell()
 
@@ -4754,12 +4759,14 @@ class _WriterBase(_HasExitStack):
         self,
         file: str | PathLike[Any] | ReadWriteSeekableBinStream,
         ctx: _ReadWriteableFileCtx,
+        _overwrite_existing: bool = False,
     ):
         super().__init__()
         self.file = _ensure_file_obj(
             file=file,
             exit_stack=self.exit_stack,
             ctx=self._ctx,
+            _overwrite_existing=_overwrite_existing,
         )
         self.file.seek(0, 2)  # offset=0, whence = 2 => EOF
         self.file_size_B = self.file.tell()
@@ -5223,9 +5230,13 @@ class ShpWriter(_WriterBase):
         shp: str | PathLike[Any] | ReadWriteSeekableBinStream,
         shapeType: int | None = None,
         strict: bool = False,
+        *,
+        _overwrite_existing: bool = False,
         _num_shapes: int | None = None,
     ):
-        super().__init__(file=shp, ctx=self._ctx)
+        super().__init__(
+            file=shp, ctx=self._ctx, _overwrite_existing=_overwrite_existing
+        )
         self.strict = strict
         _reserve_bytes_for_shp_or_shx_header(self.file)
         self.shapeType: int | None = shapeType
@@ -5476,6 +5487,7 @@ class Writer(_HasExitStack):
         require_fields: bool = True,
         dbf_version: int = 3,
         dbf_last_updated: date | None = None,
+        _overwrite_existing: bool = False,
         # Keep kwargs even though unused, to preserve PyShp 2.4 API
         **kwargs: Any,
     ) -> None:
@@ -5514,7 +5526,12 @@ class Writer(_HasExitStack):
                 "Either the target filepath, or any of shp, shx, or dbf must be set to create a shapefile."
             )
         if self._shp:
-            self._shp_writer = ShpWriter(shp=self._shp, shapeType=shapeType)
+            self._shp_writer = ShpWriter(
+                shp=self._shp,
+                shapeType=shapeType,
+                strict=strict,
+                _overwrite_existing=_overwrite_existing,
+            )
             self.exit_stack.enter_context(self._shp_writer)
         if self._shx:
             if self._shp_writer is None:
