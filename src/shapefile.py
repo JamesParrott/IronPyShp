@@ -4793,6 +4793,7 @@ class DbfWriter(_WriterBase):
         self,
         dbf: str | PathLike[Any] | ReadWriteSeekableBinStream,
         *,
+        _overwrite_existing: bool = False,
         encoding: str = "utf-8",
         encodingErrors: str = "strict",
         max_num_fields: int = 2046,
@@ -4803,7 +4804,9 @@ class DbfWriter(_WriterBase):
         require_fields: bool = True,
         **kwargs: Any,
     ):
-        super().__init__(file=dbf, ctx=self._ctx)
+        super().__init__(
+            file=dbf, ctx=self._ctx, _overwrite_existing=_overwrite_existing
+        )
 
         self.encoding = encoding
         self.encodingErrors = encodingErrors
@@ -5429,8 +5432,12 @@ class ShxWriter(_WriterBase):
         shx: str | PathLike[Any] | ReadWriteSeekableBinStream,
         shp_writer: _ShpWriterInfo,
         strict: bool = True,
+        *,
+        _overwrite_existing: bool = False,
     ):
-        super().__init__(file=shx, ctx=self._ctx)
+        super().__init__(
+            file=shx, ctx=self._ctx, _overwrite_existing=_overwrite_existing
+        )
         _reserve_bytes_for_shp_or_shx_header(self.file)
         self.shp_writer = shp_writer
         self.strict = strict
@@ -5539,7 +5546,11 @@ class Writer(_HasExitStack):
                     "a .shp file object is required to for a .shx file object "
                     ", to have shapes to actually create indices for. "
                 )
-            self._shx_writer = ShxWriter(shx=self._shx, shp_writer=self._shp_writer)
+            self._shx_writer = ShxWriter(
+                shx=self._shx,
+                shp_writer=self._shp_writer,
+                _overwrite_existing=_overwrite_existing,
+            )
             self.exit_stack.enter_context(self._shx_writer)
         if self._dbf:
             self._dbf_writer = DbfWriter(
@@ -5550,6 +5561,7 @@ class Writer(_HasExitStack):
                 version=dbf_version,
                 last_updated=dbf_last_updated,
                 require_fields=require_fields,
+                _overwrite_existing=_overwrite_existing,
             )
             self.exit_stack.enter_context(self._dbf_writer)
 
