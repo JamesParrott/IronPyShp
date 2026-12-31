@@ -6173,13 +6173,13 @@ class ShpEditor(_HasExitStack):
         insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
         *,
         deletions: Container[int] = (),
-    ) -> None:
-
+    ) -> Iterator[tuple[int, int]]:
+        retval = []
         with ShpWriter(file, strict=self.strict) as shp_writer:
             for shape in self._iter_modified_shapes(
                 insertions=insertions, deletions=deletions
             ):
-                shp_writer.shape(shape)
+                yield shp_writer.shape(shape)
 
     def _replace_file_obj_with_updated_copy(
         self,
@@ -6188,13 +6188,13 @@ class ShpEditor(_HasExitStack):
         deletions: Container[int] = (),
         tmp_dir: Path | None = None,
         _force_replace_file_obj: bool = False,
-    ) -> None:
+    ) -> list[tuple[int, int]]:
 
         new_file, path = _new_replacement_file_obj(
             self.file, tmp_dir, _force_replace_file_obj=_force_replace_file_obj
         )
 
-        self._copy_shapes_with_modifications_to(
+        yield from self._copy_shapes_with_modifications_to(
             new_file, insertions=insertions, deletions=deletions
         )
 
@@ -6208,11 +6208,29 @@ class ShpEditor(_HasExitStack):
         shutil.move(new_file.file.name, path)
         self._setup(path)
 
-    def insert(self, index: int, shapes: Shape | Iterable[Shape]) -> None:
-        self._replace_file_obj_with_updated_copy(insertions=[(index, shapes)])
+    def iter_insert(
+        self, index: int, shapes: Shape | Iterable[Shape]
+    ) -> Iterator[tuple[int, int]]:
+        return self._replace_file_obj_with_updated_copy(insertions=[(index, shapes)])
+
+    def insert(
+        self, index: int, shapes: Shape | Iterable[Shape]
+    ) -> None:
+        for __ in self.iter_insert(insertions=[(index, shapes)]): pass
+
+    def iter_delete(self, indices: Container[int]) -> Iterator[tuple[int, int]]:
+        return self._replace_file_obj_with_updated_copy(deletions=indices)
 
     def delete(self, indices: Container[int]) -> None:
-        self._replace_file_obj_with_updated_copy(deletions=indices)
+        for __ in self.iter_delete(indices=indices): pass
+
+    def iter_update(
+        self,
+        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
+        *,
+        deletions: Container[int] = (),
+    ) -> Iterator[tuple[int, int]]:
+        return self._replace_file_obj_with_updated_copy(insertions=insertions, deletions=deletions)
 
     def update(
         self,
@@ -6220,40 +6238,47 @@ class ShpEditor(_HasExitStack):
         *,
         deletions: Container[int] = (),
     ) -> None:
-        self._replace_file_obj_with_updated_copy(
-            insertions=insertions, deletions=deletions
-        )
+        for __ in self.iter_update(insertions=insertions, deletions=deletions): pass
 
-    def overwrite(
-        self, replacements: Iterable[tuple[int, Shape | Iterable[Shape]]]
-    ) -> None:
-        new_indexed_shapes = collections.defaultdict(list)
-        for i, shapes in replacements:
-            if isinstance(shapes, Shape):
-                new_indexed_shapes[i].append(shapes)
-            else:
-                new_indexed_shapes[i].extend(shapes)
-        all_new_same_size_as_old = True
-        for i, shapes in new_indexed_shapes.items():
-            if len(shapes) != 1:
-                all_new_same_size_as_old = False
-                break
-            shape = shapes[0]
-            shape_header = self.shp_reader.shape_header(i)
-            if shape_header is None or shape_header.length_B != shape.content_length_B:
-                all_new_same_size_as_old = False
-                break
+    def iter_overwrite_any_size(
+        self, replacements: Sequence[tuple[int, Shape | Sequence[Shape]]]
+    ) -> Iterator[tuple[int, int]]:
 
-        if all_new_same_size_as_old:
-            for i, shapes in new_indexed_shapes.items():
-                shape = shapes[0]
-                self.overwrite_same_sized_shape(shape, i)
-            return
+        new_indexed_shapes = dict(replacements)
 
-        self._replace_file_obj_with_updated_copy(
+        # if self.is_each_new_shape_same_size_as_old(replacements):
+        #     for i, shapes in new_indexed_shapes.items():
+        #         shape = shapes[0]
+        #         self.overwrite_same_sized_shape(shape, i)
+        #         yield None
+
+        return self._replace_file_obj_with_updated_copy(
             insertions=new_indexed_shapes.items(),
             deletions=new_indexed_shapes,
         )
+
+    def overwrite_any_size(
+        self, replacements: Sequence[tuple[int, Shape | Sequence[Shape]]]
+    ) -> None:
+        for __ in self.iter_overwrite_any_size(replacements=replacements)
+
+    def is_each_new_shape_same_size_as_old(
+        new_shapes: Iterable[tuple[int, Shape | Sequence[Shape]]],
+        get_content_length_B: Callable[[int], int | None] | None = None
+        ) -> bool:
+        if get_content_length_B is None:
+            get_content_length_B =self.shp_reader.get_content_length_B
+        for i, shapes in replacements:
+            if isinstance(shapes, Shape):
+                shape = shapes
+            elif len(shapes) == 1:
+                shape = shapes[0]
+            else:
+                return False
+
+            if shape.content_length_B != get_content_length_B(i):
+                return False
+        return True
 
 
 class ShxWriter(_WriterBase):
