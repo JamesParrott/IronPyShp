@@ -3907,17 +3907,6 @@ class ShpReader(_HasExitStack):
 
     _ctx = _ReadableFileCtx(ext=".shp")
 
-    @classmethod
-    def try_to_get(
-        cls,
-        shp: str | PathLike[Any] | ReadSeekableBinStream,
-        strict: bool = False,
-    ) -> Self | None:
-        try:
-            return cls(shp=shp, strict=strict)
-        except (AttributeError, io.UnsupportedOperation, StructError):
-            return None
-
     def __init__(
         self,
         shp: str | PathLike[Any] | ReadSeekableBinStream,
@@ -4203,6 +4192,12 @@ class ShpReader(_HasExitStack):
         if index < 0:
             index += len(self.headers_cache)
         return self.headers_cache.get(index, None)
+
+    def get_content_length_B(self, index: int) -> int | None:
+        shape_header = self.shape_header(index)
+        if shape_header is None:
+            return None
+        return shape_header.length_B
 
     def cache_all_headers(self) -> None:
         self.shape_header(-1)
@@ -5691,7 +5686,7 @@ class ShpWriter(_WriterBase):
             )
 
         if shp_reader is None:
-            shp_reader = ShpReader.try_to_get(shp=self.file, strict=self.strict)
+            shp_reader = _try_to_get_reader(ShpReader, self.file, strict=self.strict)
 
         if shp_reader is None:
             # E.g. self.file was empty, or write-only
@@ -5994,293 +5989,6 @@ def _new_replacement_file_obj(
     return io.BytesIO(), None
 
 
-def first_item(t: tuple[int, *Any]) -> int:
-    return t[0]
-
-
-class ShpEditor(_HasExitStack):
-    _ctx = _ReadWriteableFileCtx(ext=".shp")
-
-    def __init__(
-        self,
-        shp: str | PathLike[Any] | ReadWriteSeekableBinStream,
-        shapeType: int | None = None,
-        *,
-        strict: bool = False,
-    ):
-        super().__init__()
-        self.shapeType = shapeType
-        self.strict = strict
-        self._setup(shp)
-
-    def _setup(self, shp: str | PathLike[Any] | ReadWriteSeekableBinStream) -> None:
-        self.file = _ensure_file_obj(
-            file=shp,
-            exit_stack=self.exit_stack,
-            ctx=self._ctx,
-        )
-        shp_reader = ShpReader.try_to_get(shp=self.file, strict=self.strict)
-        self.shp_writer = ShpWriter(
-            shp=self.file,
-            shapeType=self.shapeType,
-            shp_reader=shp_reader,
-            strict=self.strict,
-        )
-        if shp_reader is None:  # If shp was empty, ShpWriter has now filled it
-            shp_reader = ShpReader(shp=shp, strict=self.strict)
-        self.shp_reader = shp_reader
-        self.exit_stack.enter_context(self.shp_writer)
-
-    def append_shape(
-        self,
-        s: Shape | HasGeoInterface | GeoJSONHomogeneousGeometryObject,
-        record_number: int | None = None,
-    ) -> tuple[int, int]:
-        """Appends s to the file.
-        First coerces s to a Shape.
-        Returns s's offset and content length in Bytes.
-        """
-        offset, content_length_B = self.shp_writer.shape(s, record_number)
-
-        self.shp_reader.flag_cache_as_incomplete()
-        self.shp_reader.update_file_size(offset + content_length_B + 8)
-        self.shp_reader.update_shape_type(self.shp_writer.shapeType)
-
-        return offset, content_length_B
-
-    def overwrite_same_sized_shape(
-        self,
-        s: Shape,
-        index: int,
-        offset: int | None = None,
-        existing_content_length: int | None = None,
-        record_number: int | None = None,
-    ) -> tuple[int, int]:
-        """Overwrites the shape at position index with s,
-        a shape that serialises to exactly the same length in bytes.
-        If offset and existing_content_length are both specified (e.g.
-        from a .shx file) all the preceding shape record headers in
-        the .shp file, do not need to be read (if not cached).
-        If record_number is not specified, it is set to either index+1
-        if index is given, or the current shape record count.
-        record_number relates to the file - to use either the old shape's
-        record_number, or the new shape's record number, specify it directly,
-        e.g. record_number=s.record_number.
-
-        Returns s's offset and content length in Bytes.
-        """
-
-        shp_header_info: ShapeHeaderInfo | None = None
-
-        if offset is None:
-            shp_header_info = self.shp_reader.shape_header(index)
-            if shp_header_info is not None:
-                offset = shp_header_info.offset
-
-        if existing_content_length is None:
-            shp_header_info = self.shp_reader.shape_header(index)
-            if shp_header_info is not None:
-                existing_content_length = shp_header_info.length_B
-
-        if offset is None or existing_content_length is None:
-            raise ValueError(
-                f"{offset=} or {existing_content_length=} not given "
-                "so need readable .shp file to find them "
-                "from shape-rec headers before overwriting existing shapes. "
-                f"Note: {shp_header_info=}, {self.shp_reader=}"
-            )
-        # TODO: Handle incorrect shapeType, e.g. overwriting a Polygon with a Polyline
-        return self.shp_writer.overwrite_same_sized_shape(
-            s, index, offset, existing_content_length, record_number
-        )
-
-    def truncate(
-        self,
-        index: int,
-        offset: int | None = None,
-        *,
-        _update_b_z_and_mboxes: bool = False,
-    ) -> None:
-        """Delete all the shape-records in the .shp file from
-        the shape found at offset or index, to the last one (inclusive).
-        Returns the number of shapes remaining in the file.
-        """
-
-        if offset is None:
-            shp_header_info = self.shp_reader.shape_header(index)
-            if shp_header_info is None:
-                raise ValueError(
-                    f"Could not read shape-record header for {index=}"
-                    "Is there a shape at that index to delete from? "
-                    f"Num cached shape-record headers: {len(self.shp_reader.headers_cache)}"
-                )
-            offset = shp_header_info.offset
-
-        N = self.file.truncate(offset)
-
-        for i in range(index, max(self.shp_reader.headers_cache) + 1):
-            self.shp_reader.pop_header_from_cache(i)
-        self.shp_reader.update_file_size(offset)
-
-        self.shp_writer.set_num_bytes_written(N)
-
-        if _update_b_z_and_mboxes or self.shp_writer.shapeType == NULL:
-            return
-
-        self.shp_writer.set_bbox_zbox_and_mbox()
-
-        for s in self.shp_reader.iterShapes():
-            if s is None:
-                continue
-            self.shp_writer.update_file_bbox(s)
-
-            if s.shapeType in PointM_shapeTypes | _HasM_shapeTypes:
-                self.shp_writer.update_file_mbox(cast(_HasM | PointM, s))
-
-            if s.shapeType in PointZ_shapeTypes | _HasZ_shapeTypes:
-                self.shp_writer.update_file_zbox(cast(_HasZ | PointZ, s))
-
-    def _iter_modified_shapes(
-        self,
-        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
-        *,
-        deletions: Container[int] = (),
-    ) -> Iterator[Shape]:
-        indexed_shapes_it = enumerate(self.shp_reader.iterShapes())
-
-        last = 0
-        for insert_at, new_shapes in sorted(insertions, key=first_item):
-            for i, existing_shape in itertools.islice(
-                indexed_shapes_it, insert_at - last
-            ):
-                if i in deletions or existing_shape is None:
-                    continue
-                yield existing_shape
-            last = insert_at
-
-            if isinstance(new_shapes, Shape):
-                new_shapes = [new_shapes]
-            yield from new_shapes
-        #
-        for i, remaining_shape in indexed_shapes_it:
-            if i in deletions or remaining_shape is None:
-                continue
-            yield remaining_shape
-
-    def _copy_shapes_with_modifications_to(
-        self,
-        file: ReadWriteSeekableBinStream,
-        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
-        *,
-        deletions: Container[int] = (),
-    ) -> Iterator[tuple[int, int]]:
-        retval = []
-        with ShpWriter(file, strict=self.strict) as shp_writer:
-            for shape in self._iter_modified_shapes(
-                insertions=insertions, deletions=deletions
-            ):
-                yield shp_writer.shape(shape)
-
-    def _replace_file_obj_with_updated_copy(
-        self,
-        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
-        *,
-        deletions: Container[int] = (),
-        tmp_dir: Path | None = None,
-        _force_replace_file_obj: bool = False,
-    ) -> list[tuple[int, int]]:
-
-        new_file, path = _new_replacement_file_obj(
-            self.file, tmp_dir, _force_replace_file_obj=_force_replace_file_obj
-        )
-
-        yield from self._copy_shapes_with_modifications_to(
-            new_file, insertions=insertions, deletions=deletions
-        )
-
-        self.exit_stack.close()
-
-        if isinstance(new_file, io.BytesIO):
-            self._setup(new_file)
-            return
-        path = cast(Path, path)
-        new_file.close()
-        shutil.move(new_file.file.name, path)
-        self._setup(path)
-
-    def iter_insert(
-        self, index: int, shapes: Shape | Iterable[Shape]
-    ) -> Iterator[tuple[int, int]]:
-        return self._replace_file_obj_with_updated_copy(insertions=[(index, shapes)])
-
-    def insert(
-        self, index: int, shapes: Shape | Iterable[Shape]
-    ) -> None:
-        for __ in self.iter_insert(insertions=[(index, shapes)]): pass
-
-    def iter_delete(self, indices: Container[int]) -> Iterator[tuple[int, int]]:
-        return self._replace_file_obj_with_updated_copy(deletions=indices)
-
-    def delete(self, indices: Container[int]) -> None:
-        for __ in self.iter_delete(indices=indices): pass
-
-    def iter_update(
-        self,
-        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
-        *,
-        deletions: Container[int] = (),
-    ) -> Iterator[tuple[int, int]]:
-        return self._replace_file_obj_with_updated_copy(insertions=insertions, deletions=deletions)
-
-    def update(
-        self,
-        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
-        *,
-        deletions: Container[int] = (),
-    ) -> None:
-        for __ in self.iter_update(insertions=insertions, deletions=deletions): pass
-
-    def iter_overwrite_any_size(
-        self, replacements: Sequence[tuple[int, Shape | Sequence[Shape]]]
-    ) -> Iterator[tuple[int, int]]:
-
-        new_indexed_shapes = dict(replacements)
-
-        # if self.is_each_new_shape_same_size_as_old(replacements):
-        #     for i, shapes in new_indexed_shapes.items():
-        #         shape = shapes[0]
-        #         self.overwrite_same_sized_shape(shape, i)
-        #         yield None
-
-        return self._replace_file_obj_with_updated_copy(
-            insertions=new_indexed_shapes.items(),
-            deletions=new_indexed_shapes,
-        )
-
-    def overwrite_any_size(
-        self, replacements: Sequence[tuple[int, Shape | Sequence[Shape]]]
-    ) -> None:
-        for __ in self.iter_overwrite_any_size(replacements=replacements)
-
-    def is_each_new_shape_same_size_as_old(
-        new_shapes: Iterable[tuple[int, Shape | Sequence[Shape]]],
-        get_content_length_B: Callable[[int], int | None] | None = None
-        ) -> bool:
-        if get_content_length_B is None:
-            get_content_length_B =self.shp_reader.get_content_length_B
-        for i, shapes in replacements:
-            if isinstance(shapes, Shape):
-                shape = shapes
-            elif len(shapes) == 1:
-                shape = shapes[0]
-            else:
-                return False
-
-            if shape.content_length_B != get_content_length_B(i):
-                return False
-        return True
-
-
 class ShxWriter(_WriterBase):
     ext = ".shx"
 
@@ -6324,9 +6032,11 @@ class ShxWriter(_WriterBase):
 
         self.file.seek(0, 2)
 
-    def _shx_record(self, offset: int, length: int) -> None:
+    def shx_record(self, offset: int, length: int) -> None:
         """Writes the shx records.  Offset and length are in bytes."""
+        self._shx_record(offset, length)
 
+    def _shx_record(self, offset: int, length: int) -> None:
         f = self.file
         max_value = (1 << 32) - 2  # 4294967294 Bytes
         if offset > max_value:
@@ -6743,3 +6453,395 @@ class Writer(_HasExitStack):
         If the m (measure) value is not included, it defaults to None (NoData)."""
         shape = MultiPatch(lines=parts, partTypes=partTypes)
         self.shape(shape)
+
+
+ReaderT = TypeVar("ReaderT", ShpReader, ShxReader, DbfReader)
+WriterT = TypeVar("WriterT", ShpWriter, ShxWriter, DbfWriter)
+
+
+def _try_to_get_reader(
+    ReaderClass: type[ReaderT],
+    file: str | PathLike[Any] | ReadSeekableBinStream,
+    strict: bool = False,
+    **kwargs: Any,
+) -> ReaderT | None:
+    try:
+        return ReaderClass(file, strict=strict, **kwargs)
+    except (AttributeError, io.UnsupportedOperation, StructError):
+        return None
+
+
+def _setup_reader_writer_and_file(
+    ReaderClass: type[ReaderT],
+    WriterClass: type[WriterT],
+    file: str | PathLike[Any] | ReadWriteSeekableBinStream,
+    exit_stack: ExitStack,
+    _ctx: _ReadWriteableFileCtx,
+    strict: bool = False,
+    **kwargs: Any,
+) -> tuple[ReaderT, WriterT, ReadWriteSeekableBinStream]:
+    file_obj = _ensure_file_obj(
+        file=file,
+        exit_stack=exit_stack,
+        ctx=_ctx,
+    )
+    reader = _try_to_get_reader(ReaderClass, file_obj, strict=strict, **kwargs)
+    writer = WriterClass(
+        file_obj,
+        strict=strict,
+        **kwargs,
+    )
+    if reader is None:  # If file was empty, writer has now filled it
+        reader = ReaderClass(file_obj, strict=strict, **kwargs)
+    exit_stack.enter_context(writer)
+
+    return reader, writer, file_obj
+
+
+def first_item(t: tuple[int, *Any]) -> int:
+    return t[0]
+
+
+class ShxEditor(_HasExitStack):
+    _ctx = _ReadWriteableFileCtx(ext=".shx")
+
+    def __init__(
+        self,
+        shx: str | PathLike[Any] | ReadWriteSeekableBinStream,
+        shp_writer: ShpWriter,
+        *,
+        strict: bool = False,
+        suppress_shape_record_overlap_exception: bool = False,
+    ):
+        super().__init__()
+        self.strict = strict
+        self.suppress_shape_record_overlap_exception = (
+            suppress_shape_record_overlap_exception
+        )
+        self.shx_reader, self.shx_writer, self.file = _setup_reader_writer_and_file(
+            ShxReader,
+            ShxWriter,
+            shx,
+            self.exit_stack,
+            self._ctx,
+            self.strict,
+            suppress_shape_record_overlap_exception=self.suppress_shape_record_overlap_exception,
+        )
+
+    @staticmethod
+    def _shx_offset_from_index(index: int) -> int:
+        return 100 + index * 8
+
+    def append(self, offset: int, length: int) -> None:
+        """Appends an shx-record. Offset and content length in Bytes."""
+        self.file.seek(0, 2)
+        self.shx_writer._shx_record(offset, length)
+        # TODO: Flag caches as out of date?
+
+    def overwrite(self, index: int, offset: int, length: int) -> None:
+        """Overwrites the shx-record at index.
+        Offset and content length in Bytes."""
+        self.file.seek(self._shx_offset_from_index(index))
+        self.shx_writer._shx_record(offset, length)
+        # TODO: Flag shx_reader caches as out of date?
+
+    def truncate(
+        self,
+        index: int,
+    ) -> int:
+        """Deletes shx-records in the .shx file, all those from
+        from the one at index, up to the last one (inclusive).
+        Returns the number of shx-records remaining in the file.
+        """
+
+        self.file.truncate(self._shx_offset_from_index(index))
+
+        # TODO: Update shx_reader cache and shx_writer record count
+
+        return index + 1
+
+
+class ShpEditor(_HasExitStack):
+    _ctx = _ReadWriteableFileCtx(ext=".shp")
+
+    def __init__(
+        self,
+        shp: str | PathLike[Any] | ReadWriteSeekableBinStream,
+        shapeType: int | None = None,
+        *,
+        strict: bool = False,
+    ):
+        super().__init__()
+        self.shapeType = shapeType
+        self.strict = strict
+        self._setup(shp)
+    
+    def _setup(self, shp: str | PathLike[Any] | ReadWriteSeekableBinStream) -> None:
+        self.shp_reader, self.shp_writer, self.file = _setup_reader_writer_and_file(
+            ShpReader,
+            ShpWriter,
+            shp,
+            self.exit_stack,
+            self._ctx,
+            self.strict,
+            shapeType=self.shapeType,
+        )
+
+    def append_shape(
+        self,
+        s: Shape | HasGeoInterface | GeoJSONHomogeneousGeometryObject,
+        record_number: int | None = None,
+    ) -> tuple[int, int]:
+        """Appends s to the file.
+        First coerces s to a Shape.
+        Returns s's offset and content length in Bytes.
+        """
+        offset, content_length_B = self.shp_writer.shape(s, record_number)
+
+        self.shp_reader.flag_cache_as_incomplete()
+        self.shp_reader.update_file_size(offset + content_length_B + 8)
+        self.shp_reader.update_shape_type(self.shp_writer.shapeType)
+
+        return offset, content_length_B
+
+    def overwrite_same_sized_shape(
+        self,
+        s: Shape,
+        index: int,
+        offset: int | None = None,
+        existing_content_length: int | None = None,
+        record_number: int | None = None,
+    ) -> tuple[int, int]:
+        """Overwrites the shape at position index with s,
+        a shape that serialises to exactly the same length in bytes.
+        If offset and existing_content_length are both specified (e.g.
+        from a .shx file) all the preceding shape record headers in
+        the .shp file, do not need to be read (if not cached).
+        If record_number is not specified, it is set to either index+1
+        if index is given, or the current shape record count.
+        record_number relates to the file - to use either the old shape's
+        record_number, or the new shape's record number, specify it directly,
+        e.g. record_number=s.record_number.
+
+        Returns s's offset and content length in Bytes.
+        """
+
+        shp_header_info: ShapeHeaderInfo | None = None
+
+        if offset is None:
+            shp_header_info = self.shp_reader.shape_header(index)
+            if shp_header_info is not None:
+                offset = shp_header_info.offset
+
+        if existing_content_length is None:
+            shp_header_info = self.shp_reader.shape_header(index)
+            if shp_header_info is not None:
+                existing_content_length = shp_header_info.length_B
+
+        if offset is None or existing_content_length is None:
+            raise ValueError(
+                f"{offset=} or {existing_content_length=} not given "
+                "so need readable .shp file to find them "
+                "from shape-rec headers before overwriting existing shapes. "
+                f"Note: {shp_header_info=}, {self.shp_reader=}"
+            )
+        # TODO: Handle incorrect shapeType, e.g. overwriting a Polygon with a Polyline
+        return self.shp_writer.overwrite_same_sized_shape(
+            s, index, offset, existing_content_length, record_number
+        )
+
+    def truncate(
+        self,
+        index: int,
+        offset: int | None = None,
+        *,
+        _update_b_z_and_mboxes: bool = False,
+    ) -> int:
+        """Deletes shape-records in the .shp file, all those from
+        the shape found at offset or index, to the last one (inclusive).
+        Returns the number of shapes remaining in the file.
+        """
+
+        if offset is None:
+            shp_header_info = self.shp_reader.shape_header(index)
+            if shp_header_info is None:
+                raise ValueError(
+                    f"Could not read shape-record header for {index=}"
+                    "Is there a shape at that index to delete from? "
+                    f"Num cached shape-record headers: {len(self.shp_reader.headers_cache)}"
+                )
+            offset = shp_header_info.offset
+
+        N = self.file.truncate(offset)
+
+        for i in range(index, max(self.shp_reader.headers_cache) + 1):
+            self.shp_reader.pop_header_from_cache(i)
+        self.shp_reader.update_file_size(offset)
+
+        self.shp_writer.set_num_bytes_written(N)
+
+        if self.shp_writer.shapeType == NULL or not _update_b_z_and_mboxes:
+            return N
+
+        self.shp_writer.set_bbox_zbox_and_mbox()
+
+        for s in self.shp_reader.iterShapes():
+            if s is None:
+                continue
+            self.shp_writer.update_file_bbox(s)
+
+            if s.shapeType in PointM_shapeTypes | _HasM_shapeTypes:
+                self.shp_writer.update_file_mbox(cast(_HasM | PointM, s))
+
+            if s.shapeType in PointZ_shapeTypes | _HasZ_shapeTypes:
+                self.shp_writer.update_file_zbox(cast(_HasZ | PointZ, s))
+
+        return N
+
+    def _iter_modified_shapes(
+        self,
+        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
+        *,
+        deletions: Container[int] = (),
+    ) -> Iterator[Shape]:
+        indexed_shapes_it = enumerate(self.shp_reader.iterShapes())
+
+        last = 0
+        for insert_at, new_shapes in sorted(insertions, key=first_item):
+            for i, existing_shape in itertools.islice(
+                indexed_shapes_it, insert_at - last
+            ):
+                if i in deletions or existing_shape is None:
+                    continue
+                yield existing_shape
+            last = insert_at
+
+            if isinstance(new_shapes, Shape):
+                new_shapes = [new_shapes]
+            yield from new_shapes
+        #
+        for i, remaining_shape in indexed_shapes_it:
+            if i in deletions or remaining_shape is None:
+                continue
+            yield remaining_shape
+
+    def _copy_shapes_with_modifications_to(
+        self,
+        file: ReadWriteSeekableBinStream,
+        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
+        *,
+        deletions: Container[int] = (),
+    ) -> Iterator[tuple[int, int]]:
+        with ShpWriter(file, strict=self.strict) as shp_writer:
+            for shape in self._iter_modified_shapes(
+                insertions=insertions, deletions=deletions
+            ):
+                yield shp_writer.shape(shape)
+
+    def _replace_file_obj_with_updated_copy(
+        self,
+        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
+        *,
+        deletions: Container[int] = (),
+        tmp_dir: Path | None = None,
+        _force_replace_file_obj: bool = False,
+    ) -> Iterator[tuple[int, int]]:
+
+        new_file, path = _new_replacement_file_obj(
+            self.file, tmp_dir, _force_replace_file_obj=_force_replace_file_obj
+        )
+
+        yield from self._copy_shapes_with_modifications_to(
+            new_file, insertions=insertions, deletions=deletions
+        )
+
+        self.exit_stack.close()
+
+        if isinstance(new_file, io.BytesIO):
+            self._setup(new_file)
+            return
+        path = cast(Path, path)
+        new_file.close()
+        shutil.move(new_file.file.name, path)
+        self._setup(path)
+
+    def iter_insert(
+        self, index: int, shapes: Shape | Iterable[Shape]
+    ) -> Iterator[tuple[int, int]]:
+        return self._replace_file_obj_with_updated_copy(insertions=[(index, shapes)])
+
+    def insert(self, index: int, shapes: Shape | Iterable[Shape]) -> None:
+        for __ in self.iter_insert(index, shapes):
+            pass
+
+    def iter_delete(self, indices: Container[int]) -> Iterator[tuple[int, int]]:
+        return self._replace_file_obj_with_updated_copy(deletions=indices)
+
+    def delete(self, indices: Container[int]) -> None:
+        for __ in self.iter_delete(indices=indices):
+            pass
+
+    def iter_update(
+        self,
+        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
+        *,
+        deletions: Container[int] = (),
+    ) -> Iterator[tuple[int, int]]:
+        return self._replace_file_obj_with_updated_copy(
+            insertions=insertions, deletions=deletions
+        )
+
+    def update(
+        self,
+        insertions: Iterable[tuple[int, Shape | Iterable[Shape]]] = (),
+        *,
+        deletions: Container[int] = (),
+    ) -> None:
+        for __ in self.iter_update(insertions=insertions, deletions=deletions):
+            pass
+
+    def iter_overwrite_any_size(
+        self, replacements: Iterable[tuple[int, Shape | Iterable[Shape]]]
+    ) -> Iterator[tuple[int, int]]:
+
+        new_indexed_shapes = []
+        deletions = set()
+        for i, shapes in replacements:
+            new_indexed_shapes.append((i, shapes))
+            deletions.add(i)
+
+        # if self.is_each_new_shape_same_size_as_old(replacements):
+        #     for i, shapes in new_indexed_shapes.items():
+        #         shape = shapes[0]
+        #         self.overwrite_same_sized_shape(shape, i)
+        #         yield None
+
+        return self._replace_file_obj_with_updated_copy(
+            insertions=new_indexed_shapes,
+            deletions=deletions,
+        )
+
+    def overwrite_any_size(
+        self, replacements: Iterable[tuple[int, Shape | Iterable[Shape]]]
+    ) -> None:
+        for __ in self.iter_overwrite_any_size(replacements=replacements):
+            pass
+
+    def is_each_new_shape_same_size_as_old(
+        self,
+        new_shapes: Iterable[tuple[int, Shape | Sequence[Shape]]],
+        get_content_length_B: Callable[[int], int | None] | None = None,
+    ) -> bool:
+        if get_content_length_B is None:
+            get_content_length_B = self.shp_reader.get_content_length_B
+        for i, shapes in new_shapes:
+            if isinstance(shapes, Shape):
+                shape = shapes
+            elif len(shapes) == 1:
+                shape = shapes[0]
+            else:
+                return False
+
+            if shape.content_length_B != get_content_length_B(i):
+                return False
+        return True
