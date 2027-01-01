@@ -1090,9 +1090,12 @@ def test_shp_editor_overwrite(
             w.shape(shape)
 
     with shp.ShpEditor(shp=stream, strict=True) as e:
-        e.overwrite_any_size(replacements=zip(indices, replacements))
+        e.overwrite(replacements=zip(indices, replacements))
+        file = e.file
 
         _assert_reader_matches_expected_shapes(e.shp_reader, code, expected)
+
+        assert file is not e.file
 
 
 @pytest.mark.hypothesis
@@ -1109,11 +1112,12 @@ def test_shp_editor_overwrite_fast_shapes_same_size(
     with shp.ShpEditor(shp=stream, strict=True) as e:
         for shape in scrambled:
             e.append_shape(shape)
+        file = e.file
 
-        for i in overwrite_indices:
-            e.overwrite_same_sized_shape(expected[i], i)
+        e.overwrite(replacements=((i, expected[i]) for i in overwrite_indices))
 
         _assert_reader_matches_expected_shapes(e.shp_reader, code, expected)
+        assert file is e.file
 
 
 @pytest.mark.hypothesis
