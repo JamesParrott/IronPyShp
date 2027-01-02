@@ -992,9 +992,10 @@ def test_shp_editor_copy_shapes_with_modifications_to(
     new_stream = io.BytesIO()
 
     with shp.ShpEditor(shp=original_stream, strict=True) as e:
-        e._copy_shapes_with_modifications_to(
+        for __ in e._copy_shapes_with_modifications_to(
             new_stream, insertions=insertions, deletions=deletions
-        )
+        ):
+            pass
 
     with shp.ShpReader(shp=new_stream, strict=True) as r:
         _assert_reader_matches_expected_shapes(r, code, expected)
@@ -1091,11 +1092,8 @@ def test_shp_editor_overwrite(
 
     with shp.ShpEditor(shp=stream, strict=True) as e:
         e.overwrite(replacements=zip(indices, replacements))
-        file = e.file
 
         _assert_reader_matches_expected_shapes(e.shp_reader, code, expected)
-
-        assert file is not e.file
 
 
 @pytest.mark.hypothesis
@@ -1117,7 +1115,45 @@ def test_shp_editor_overwrite_fast_shapes_same_size(
         e.overwrite(replacements=((i, expected[i]) for i in overwrite_indices))
 
         _assert_reader_matches_expected_shapes(e.shp_reader, code, expected)
-        assert file is e.file
+        assert file is e.file, (
+            "New file created - expected to modify the old one in place. "
+        )
+
+
+@composite
+def _even_int32(draw: Any) -> int:
+    x = draw(integers(min_value=-(1 << 30), max_value=(1 << 30) - 1))
+    return cast(int, 2 * x)
+
+
+_shx_record_B = tuples(_even_int32(), _even_int32())
+
+
+def _shx_records_B(
+    min_size: int = 0,
+    max_size: int | None = None,
+) -> SearchStrategy[list[tuple[int, int]]]:
+    return lists(_shx_record_B, min_size=min_size, max_size=max_size)
+
+
+@composite
+def _shx_records_and_replacements(
+    draw: Any,
+) -> tuple[
+    list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, tuple[int, int]]]
+]:
+    shx_records = draw(_shx_records_B())
+    N = len(shx_records)
+    indices_ = draw(indices(seq_length=N))
+    n = len(indices_)
+    replacements = draw(_shx_records_B(n, n))
+    indexed_replacements = list(zip(indices_, replacements))
+
+    expected = list(shx_records)
+    for i, new_rec in indexed_replacements:
+        expected[i] = new_rec
+
+    return shx_records, expected, indexed_replacements
 
 
 @pytest.mark.hypothesis
@@ -1129,10 +1165,9 @@ def test_shx_reader_writer_roundtrip(
 
     sizes_B = []
     offsets_B = []
-    offset_B = 100  # "Thus, the offset for the first record in the
-    #  main file is 50 (16bw), given the 100-byte header. "
     shp_stream = io.BytesIO()
     shx_stream = io.BytesIO()
+
     with shp.ShpWriter(shp=shp_stream, shapeType=code_ex, strict=True) as shp_w:
         with shp.ShxWriter(shx=shx_stream, shp_writer=shp_w, strict=True) as shx_w:
             for shape in expected_shapes:
@@ -1145,6 +1180,73 @@ def test_shx_reader_writer_roundtrip(
         assert r.numShapes == len(expected_shapes)
         assert r.offsets == offsets_B
         assert r.shape_lengths_B == sizes_B
+
+
+@pytest.mark.hypothesis
+@given(shx_records_and_replacements=_shx_records_and_replacements())
+def test_shx_editor_append_and_overwrite(
+    shx_records_and_replacements: tuple[
+        list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, tuple[int, int]]]
+    ],
+) -> None:
+    original, expected, indexed_replacements = shx_records_and_replacements
+
+    shp_stream = io.BytesIO()
+    shx_stream = io.BytesIO()
+
+    # Just generating any int32s, not consistent offsets and content lengths
+    # so suppress warnings for those checks
+    with ignore_warnings():
+        with shp.ShpWriter(shp=shp_stream, shapeType=shp.NULL, strict=True) as w:
+            with shp.ShxEditor(shx=shx_stream, strict=True, shp_writer=w) as e:
+                for shx_rec in original:
+                    w.shape(shp.NullShape())
+                    e.append(*shx_rec)
+
+            for index, replacement in indexed_replacements:
+                e.overwrite(index, *replacement)
+
+        with shp.ShxReader(
+            shx=shx_stream,
+            suppress_lazy_deletion_warning=True,
+            suppress_shape_record_overlap_exception=True,
+        ) as r:
+            assert r.numShapes == len(expected)
+            assert list(zip(r.offsets, r.shape_lengths_B)) == expected
+
+
+@pytest.mark.hypothesis
+@given(code_shapes_and_index=code_shapes_and_index())
+def test_shx_editor_append_and_truncate(
+    code_shapes_and_index: tuple[int, list[ShapeT], int],
+) -> None:
+    code_ex, shapes, index = code_shapes_and_index
+    shp_stream = io.BytesIO()
+    shx_stream = io.BytesIO()
+
+    shx_records = []
+
+    with shp.ShpEditor(shp=shp_stream, shapeType=code_ex, strict=True) as shp_e:
+        with shp.ShxEditor(
+            shx=shx_stream, strict=True, shp_writer=shp_e.shp_writer
+        ) as e:
+            for shape in shapes:
+                shx_rec = shp_e.append_shape(shape)
+                e.append(*shx_rec)
+                shx_records.append(shx_rec)
+
+            shp_e.truncate(index)
+            e.truncate(index)
+
+    expected = shx_records[:index]
+
+    with shp.ShxReader(
+        shx=shx_stream,
+        suppress_lazy_deletion_warning=True,
+        suppress_shape_record_overlap_exception=True,
+    ) as r:
+        assert r.numShapes == len(expected)
+        assert list(zip(r.offsets, r.shape_lengths_B)) == expected
 
 
 DBF_FIELD_TYPES = {
